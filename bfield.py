@@ -20,7 +20,8 @@ def B(ds, bs, d_b):
     b_err = 0.02*bs
     
     b_mean = np.mean(bs)
-    print(f'Mean B-field= {b_mean} kGs')
+    b_mean_err = np.sqrt(np.sum(b_err**2)) / np.size(b_err)
+    print(f'Mean B-field= {b_mean} +\\- {b_mean_err} kGs')
     
     out = optimize.curve_fit(Parabola, ds, bs, (1, 1.1, 0.6))
     fit_a = out[0][0]
@@ -55,7 +56,9 @@ def B_IO(ds, bs, d_b):
     b_err = 0.02*bs
     
     b_mean = np.mean(bs)
-    print(f'Mean B-field= {b_mean} kGs')
+    
+    b_mean_err = np.sqrt(np.sum(b_err**2)) / np.size(b_err)
+    print(f'Mean B-field= {b_mean} +\\- {b_mean_err} kGs')
     
     coeffs = np.polyfit(ds, bs, 4)
     a = coeffs[0]
