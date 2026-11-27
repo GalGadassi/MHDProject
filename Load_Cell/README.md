@@ -1,3 +1,6 @@
 # README
 
-Yonaton please comment your code/document your work.
+Yonatan please comment your code/document your work.
+
+- Graeme Cook
+27 November 2026
