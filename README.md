@@ -13,7 +13,11 @@ All of the inputs should be able to accept either arrays (probably need to be nu
 Just data analysis from the magnetic flux density measurements that we took for the different magnet configurations (separation distances). Note that all of the graphics produced from this script are either in the midterm report or the team notebook, this is just if you want to see under the hood!
 
 ---
+### Edit: 27 November 2026
+Added 'Load_Cell' directory, containing files pertaining to the load cell, and data acquisition with it.
+
+---
 
 Graeme Cook
 
-_Last updated: 11 November 2026_
+_Last updated: 27 November 2026_
