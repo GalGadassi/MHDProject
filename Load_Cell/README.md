@@ -53,9 +53,14 @@ arduino_milliseconds,adc_counts
 For example: `12345,5311878`. Both fields must be integers separated by a
 comma; `scale.py` uses the ADC count and reads until a newline. Optional
 status/comment lines beginning with `#` are printed and ignored for
-measurement. The serial connection is **115200 baud**. This folder contains
-the Python reader and calibration summaries, not the Arduino sketch, so
-check that the sketch you upload sends this format.
+measurement. The serial connection is **115200 baud**.
+
+The included [Arduino sketch](./sketch_nov04a.ino) uses the Arduino Library
+Manager `HX711` library. It averages 3 raw HX711 readings with
+`scale.read_average(3)` and prints `millis(),counts` about every 200 ms
+(roughly 2 readings/second). The Python script ignores the timestamp column
+and uses only the ADC count. The sketch keeps the HX711 gain at 128 with
+`scale.begin(DOUT, SCK, 128)`.
 
 Close the Arduino IDE Serial Monitor (and any other program using the port)
 before running `scale.py`. Opening the serial port may reset the Arduino;
@@ -122,7 +127,7 @@ python scale.py COM4 --live-plot --live-readout
 ```
 
 - `--live-readout` prints the current force in newtons about four times per
-  second.
+  second, using each reading returned by the Arduino.
 - `--live-plot` opens a force-versus-time window and refreshes it at up to
   about 10 times per second. It requires Matplotlib and a working graphical
   display.
