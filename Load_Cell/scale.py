@@ -5,8 +5,12 @@ import argparse
 import csv
 import math
 import time
+from collections import deque
 from pathlib import Path
 from statistics import mean
+
+
+GRAM_FORCE_TO_NEWTON = 0.00980665
 
 
 # ============================================
@@ -100,12 +104,107 @@ def resolve_file(filename):
 # RECORD HX711 READINGS
 # ============================================
 
+class LiveMonitor:
+
+    def __init__(self, slope, show_plot, show_readout):
+        self.slope = slope
+        self.show_plot = show_plot
+        self.show_readout = show_readout
+        self.last_readout = 0.0
+        self.last_plot_update = 0.0
+
+        if self.show_plot:
+            try:
+                import matplotlib.pyplot as plt
+
+            except ImportError:
+                raise SystemExit(
+                    "Matplotlib is required for --live-plot.\n"
+                    "Install it with: python -m pip install matplotlib"
+                )
+
+            self.plt = plt
+            self.plt.ion()
+            self.figure, self.axes = self.plt.subplots()
+            self.line, = self.axes.plot([], [])
+            self.axes.set_xlabel("Time (s)")
+            self.axes.set_ylabel("Force (N)")
+            self.axes.set_title("Waiting for loaded measurement")
+            self.plt.show(block=False)
+            self.figure.canvas.flush_events()
+
+    def start_capture(self, baseline_counts):
+        self.baseline_counts = baseline_counts
+        self.times = deque(maxlen=5000)
+        self.forces = deque(maxlen=5000)
+        self.last_readout = 0.0
+        self.last_plot_update = 0.0
+
+        if self.show_plot:
+            self.line.set_data([], [])
+            self.axes.set_title(
+                "Live force relative to this run's unloaded baseline"
+            )
+            self.axes.set_xlim(0, 60)
+            self.figure.canvas.draw_idle()
+            self.figure.canvas.flush_events()
+
+    def update(self, elapsed, counts):
+        force_n = (
+            (counts - self.baseline_counts)
+            / self.slope
+            * GRAM_FORCE_TO_NEWTON
+        )
+
+        if (
+            self.show_readout
+            and elapsed - self.last_readout >= 0.25
+        ):
+            print(
+                f"\rLive force: {force_n:+.5f} N",
+                end="",
+                flush=True
+            )
+            self.last_readout = elapsed
+
+        if not self.show_plot:
+            return
+
+        self.times.append(elapsed)
+        self.forces.append(force_n)
+
+        if elapsed - self.last_plot_update < 0.1:
+            return
+
+        self.line.set_data(self.times, self.forces)
+        self.axes.set_xlim(
+            max(0, elapsed - 60),
+            max(10, elapsed)
+        )
+        self.axes.relim()
+        self.axes.autoscale_view(scalex=False, scaley=True)
+        self.figure.canvas.draw_idle()
+        self.figure.canvas.flush_events()
+        self.last_plot_update = elapsed
+
+    def finish_capture(self):
+        if self.show_readout:
+            print()
+
+        if self.show_plot:
+            self.axes.set_title("Loaded measurement complete")
+            self.figure.canvas.draw_idle()
+            self.figure.canvas.flush_events()
+
+
 def capture(
     ser,
     description,
     seconds,
     window,
-    slope
+    slope,
+    live_monitor=None,
+    baseline_counts=None
 ):
 
     input(
@@ -115,6 +214,9 @@ def capture(
     )
 
     ser.reset_input_buffer()
+
+    if live_monitor is not None:
+        live_monitor.start_capture(baseline_counts)
 
     start = time.monotonic()
     readings = []
@@ -145,6 +247,12 @@ def capture(
 
         elapsed = time.monotonic() - start
         readings.append((elapsed, counts))
+
+        if live_monitor is not None:
+            live_monitor.update(elapsed, counts)
+
+    if live_monitor is not None:
+        live_monitor.finish_capture()
 
     if len(readings) < 10:
         raise RuntimeError(
@@ -250,6 +358,18 @@ def main():
         default=6.0
     )
 
+    parser.add_argument(
+        "--live-plot",
+        action="store_true",
+        help="Plot loaded force in real time (requires Matplotlib)"
+    )
+
+    parser.add_argument(
+        "--live-readout",
+        action="store_true",
+        help="Print loaded force in Newtons in real time"
+    )
+
     args = parser.parse_args()
 
     if (
@@ -341,6 +461,15 @@ def main():
         "before continuing."
     )
 
+    live_monitor = None
+
+    if args.live_plot or args.live_readout:
+        live_monitor = LiveMonitor(
+            slope,
+            args.live_plot,
+            args.live_readout
+        )
+
     # ========================================
     # CONNECT TO ARDUINO
     # ========================================
@@ -352,7 +481,7 @@ def main():
         raise SystemExit(
             "PySerial is not installed.\n"
             "Install with:\n"
-            "sudo pacman -S python-pyserial"
+            "sudo pacman -S python-pyserial on Linux or python -m pip install pyserial on Windows"
         )
 
     with serial.Serial(
@@ -386,7 +515,9 @@ def main():
             "ON THE LOAD CELL.",
             args.seconds,
             args.window,
-            slope
+            slope,
+            live_monitor=live_monitor,
+            baseline_counts=zero_before
         )
 
         # ====================================
@@ -412,7 +543,7 @@ def main():
     mass_g = delta_counts / slope
 
     # Convert mass-equivalent to force
-    force_N = mass_g * 0.00980665
+    force_N = mass_g * GRAM_FORCE_TO_NEWTON
 
     # Zero-return check
     zero_shift_counts = (
