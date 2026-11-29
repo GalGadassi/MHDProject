@@ -300,7 +300,7 @@ def capture(
     if max(
         abs(counts)
         for _, counts in readings
-    ) > 0.85 * 8388607:
+    ) > 0.85 * 8388608:
 
         print(
             "WARNING: HX711 approaching "
