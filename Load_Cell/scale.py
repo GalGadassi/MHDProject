@@ -1,5 +1,5 @@
 
-#!/usr/bin/env python3
+
 
 import argparse
 import csv
@@ -325,7 +325,7 @@ def main():
     parser.add_argument(
         "port",
         nargs="?",
-        default="/dev/ttyACM0"
+        default="COM8"#"/dev/ttyACM0"
     )
 
     parser.add_argument(
@@ -349,7 +349,15 @@ def main():
     parser.add_argument(
         "--seconds",
         type=float,
-        default=20.0
+        default=20.0,
+        help="Calibration capture duration in seconds"
+    )
+
+    parser.add_argument(
+        "--measurement-seconds",
+        type=float,
+        default=200.0,
+        help="Loaded measurement capture duration in seconds"
     )
 
     parser.add_argument(
@@ -361,12 +369,14 @@ def main():
     parser.add_argument(
         "--live-plot",
         action="store_true",
+        default=True,
         help="Plot loaded force in real time (requires Matplotlib)"
     )
 
     parser.add_argument(
         "--live-readout",
         action="store_true",
+        default=True,
         help="Print loaded force in Newtons in real time"
     )
 
@@ -374,13 +384,15 @@ def main():
 
     if (
         not math.isfinite(args.seconds)
+        or not math.isfinite(args.measurement_seconds)
         or not math.isfinite(args.window)
         or args.window < 2
         or args.seconds <= 2 * args.window
+        or args.measurement_seconds <= 2 * args.window
     ):
         parser.error(
-            "Use seconds > 2*window "
-            "and window >= 2."
+            "Use calibration and measurement durations "
+            "> 2*window, and window >= 2."
         )
 
     # ========================================
@@ -513,7 +525,7 @@ def main():
             ser,
             "STEP 2: PLACE THE OBJECT "
             "ON THE LOAD CELL.",
-            args.seconds,
+            args.measurement_seconds,
             args.window,
             slope,
             live_monitor=live_monitor,
