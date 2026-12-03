@@ -6,11 +6,13 @@ import csv
 import math
 import time
 from collections import deque
+from datetime import datetime
 from pathlib import Path
 from statistics import mean
 
 
 GRAM_FORCE_TO_NEWTON = 0.00980665
+RUN_STARTED_AT = datetime.now()
 
 
 # ============================================
@@ -106,10 +108,13 @@ def resolve_file(filename):
 
 class LiveMonitor:
 
-    def __init__(self, slope, show_plot, show_readout):
+    def __init__(self, slope, show_plot, show_readout, csv_path):
         self.slope = slope
         self.show_plot = show_plot
         self.show_readout = show_readout
+        self.csv_path = csv_path
+        self.csv_file = None
+        self.csv_writer = None
         self.last_readout = 0.0
         self.last_plot_update = 0.0
 
@@ -140,6 +145,15 @@ class LiveMonitor:
         self.last_readout = 0.0
         self.last_plot_update = 0.0
 
+        self.csv_file = self.csv_path.open(
+            "w",
+            newline="",
+            encoding="utf-8"
+        )
+        self.csv_writer = csv.writer(self.csv_file)
+        self.csv_writer.writerow(["elapsed_s", "force_N"])
+        self.csv_file.flush()
+
         if self.show_plot:
             self.line.set_data([], [])
             self.axes.set_title(
@@ -167,6 +181,11 @@ class LiveMonitor:
             )
             self.last_readout = elapsed
 
+        self.csv_writer.writerow(
+            [f"{elapsed:.3f}", f"{force_n:.10g}"]
+        )
+        self.csv_file.flush()
+
         if not self.show_plot:
             return
 
@@ -188,13 +207,19 @@ class LiveMonitor:
         self.last_plot_update = elapsed
 
     def finish_capture(self):
-        if self.show_readout:
-            print()
+        try:
+            if self.show_readout:
+                print()
 
-        if self.show_plot:
-            self.axes.set_title("Loaded measurement complete")
-            self.figure.canvas.draw_idle()
-            self.figure.canvas.flush_events()
+            if self.show_plot:
+                self.axes.set_title("Loaded measurement complete")
+                self.figure.canvas.draw_idle()
+                self.figure.canvas.flush_events()
+        finally:
+            if self.csv_file is not None:
+                self.csv_file.close()
+                self.csv_file = None
+                self.csv_writer = None
 
 
 def capture(
@@ -215,44 +240,45 @@ def capture(
 
     ser.reset_input_buffer()
 
-    if live_monitor is not None:
-        live_monitor.start_capture(baseline_counts)
-
-    start = time.monotonic()
-    readings = []
-
-    print(
-        f"Recording for {seconds:g} seconds..."
-    )
-
-    while time.monotonic() - start < seconds:
-
-        line = ser.readline().decode(
-            "ascii",
-            errors="replace"
-        ).strip()
-
-        if line.startswith("#"):
-            print("Arduino:", line)
-            continue
-
-        try:
-            arduino_ms, counts = map(
-                int,
-                line.split(",")
-            )
-
-        except ValueError:
-            continue
-
-        elapsed = time.monotonic() - start
-        readings.append((elapsed, counts))
-
+    try:
         if live_monitor is not None:
-            live_monitor.update(elapsed, counts)
+            live_monitor.start_capture(baseline_counts)
 
-    if live_monitor is not None:
-        live_monitor.finish_capture()
+        start = time.monotonic()
+        readings = []
+
+        print(
+            f"Recording for {seconds:g} seconds..."
+        )
+
+        while time.monotonic() - start < seconds:
+
+            line = ser.readline().decode(
+                "ascii",
+                errors="replace"
+            ).strip()
+
+            if line.startswith("#"):
+                print("Arduino:", line)
+                continue
+
+            try:
+                arduino_ms, counts = map(
+                    int,
+                    line.split(",")
+                )
+
+            except ValueError:
+                continue
+
+            elapsed = time.monotonic() - start
+            readings.append((elapsed, counts))
+
+            if live_monitor is not None:
+                live_monitor.update(elapsed, counts)
+    finally:
+        if live_monitor is not None:
+            live_monitor.finish_capture()
 
     if len(readings) < 10:
         raise RuntimeError(
@@ -395,6 +421,17 @@ def main():
             "> 2*window, and window >= 2."
         )
 
+    script_directory = Path(__file__).resolve().parent
+    date_folder = (
+        script_directory
+        / RUN_STARTED_AT.strftime("%Y-%m-%d")
+    )
+    date_folder.mkdir(parents=True, exist_ok=True)
+    csv_path = (
+        date_folder
+        / f"{RUN_STARTED_AT.strftime('%H-%M-%S')}_Scale.csv"
+    )
+
     # ========================================
     # READ CALIBRATION DATA
     # ========================================
@@ -472,6 +509,7 @@ def main():
         "\nClose Arduino Serial Monitor "
         "before continuing."
     )
+    print(f"Live plot CSV: {csv_path}")
 
     live_monitor = None
 
@@ -479,7 +517,8 @@ def main():
         live_monitor = LiveMonitor(
             slope,
             args.live_plot,
-            args.live_readout
+            args.live_readout,
+            csv_path
         )
 
     # ========================================
