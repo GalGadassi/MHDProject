@@ -1,3 +1,5 @@
+### DEPRECATED: This script is no longer used. The MultiMultimeters.py script is now used to read the ammeter and voltmeter simultaneously.
+
 import csv
 import time
 from datetime import datetime
