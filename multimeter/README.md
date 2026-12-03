@@ -6,4 +6,4 @@ Note that the script is not working at the time of initial push.
 \
 Last edited: 03 December 2026
 \
-- Graeme Cook
+Graeme Cook
