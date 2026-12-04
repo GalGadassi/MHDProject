@@ -108,13 +108,10 @@ def resolve_file(filename):
 
 class LiveMonitor:
 
-    def __init__(self, slope, show_plot, show_readout, csv_path):
+    def __init__(self, slope, show_plot, show_readout):
         self.slope = slope
         self.show_plot = show_plot
         self.show_readout = show_readout
-        self.csv_path = csv_path
-        self.csv_file = None
-        self.csv_writer = None
         self.last_readout = 0.0
         self.last_plot_update = 0.0
 
@@ -145,15 +142,6 @@ class LiveMonitor:
         self.last_readout = 0.0
         self.last_plot_update = 0.0
 
-        self.csv_file = self.csv_path.open(
-            "w",
-            newline="",
-            encoding="utf-8"
-        )
-        self.csv_writer = csv.writer(self.csv_file)
-        self.csv_writer.writerow(["elapsed_s", "force_N"])
-        self.csv_file.flush()
-
         if self.show_plot:
             self.line.set_data([], [])
             self.axes.set_title(
@@ -181,19 +169,14 @@ class LiveMonitor:
             )
             self.last_readout = elapsed
 
-        self.csv_writer.writerow(
-            [f"{elapsed:.3f}", f"{force_n:.10g}"]
-        )
-        self.csv_file.flush()
-
         if not self.show_plot:
-            return
+            return force_n
 
         self.times.append(elapsed)
         self.forces.append(force_n)
 
         if elapsed - self.last_plot_update < 0.1:
-            return
+            return force_n
 
         self.line.set_data(self.times, self.forces)
         self.axes.set_xlim(
@@ -205,21 +188,16 @@ class LiveMonitor:
         self.figure.canvas.draw_idle()
         self.figure.canvas.flush_events()
         self.last_plot_update = elapsed
+        return force_n
 
     def finish_capture(self):
-        try:
-            if self.show_readout:
-                print()
+        if self.show_readout:
+            print()
 
-            if self.show_plot:
-                self.axes.set_title("Loaded measurement complete")
-                self.figure.canvas.draw_idle()
-                self.figure.canvas.flush_events()
-        finally:
-            if self.csv_file is not None:
-                self.csv_file.close()
-                self.csv_file = None
-                self.csv_writer = None
+        if self.show_plot:
+            self.axes.set_title("Loaded measurement complete")
+            self.figure.canvas.draw_idle()
+            self.figure.canvas.flush_events()
 
 
 def capture(
@@ -228,7 +206,9 @@ def capture(
     seconds,
     window,
     slope,
-    live_monitor=None,
+    csv_path,
+    step_name,
+    live_monitor,
     baseline_counts=None
 ):
 
@@ -240,45 +220,70 @@ def capture(
 
     ser.reset_input_buffer()
 
-    try:
-        if live_monitor is not None:
-            live_monitor.start_capture(baseline_counts)
+    csv_mode = "w" if step_name == "step_1_baseline" else "a"
+    with csv_path.open(
+        csv_mode,
+        newline="",
+        encoding="utf-8"
+    ) as csv_file:
+        writer = csv.writer(csv_file)
 
-        start = time.monotonic()
-        readings = []
+        if csv_mode == "w":
+            writer.writerow(
+                ["step", "elapsed_s", "adc_counts", "force_N"]
+            )
+            csv_file.flush()
 
-        print(
-            f"Recording for {seconds:g} seconds..."
-        )
+        try:
+            if baseline_counts is not None:
+                live_monitor.start_capture(baseline_counts)
 
-        while time.monotonic() - start < seconds:
+            start = time.monotonic()
+            readings = []
 
-            line = ser.readline().decode(
-                "ascii",
-                errors="replace"
-            ).strip()
+            print(
+                f"Recording for {seconds:g} seconds..."
+            )
 
-            if line.startswith("#"):
-                print("Arduino:", line)
-                continue
+            while time.monotonic() - start < seconds:
 
-            try:
-                arduino_ms, counts = map(
-                    int,
-                    line.split(",")
+                line = ser.readline().decode(
+                    "ascii",
+                    errors="replace"
+                ).strip()
+
+                if line.startswith("#"):
+                    print("Arduino:", line)
+                    continue
+
+                try:
+                    arduino_ms, counts = map(
+                        int,
+                        line.split(",")
+                    )
+
+                except ValueError:
+                    continue
+
+                elapsed = time.monotonic() - start
+                readings.append((elapsed, counts))
+
+                force_n = ""
+                if baseline_counts is not None:
+                    force_n = live_monitor.update(elapsed, counts)
+
+                writer.writerow(
+                    [
+                        step_name,
+                        f"{elapsed:.3f}",
+                        counts,
+                        f"{force_n:.10g}" if force_n != "" else ""
+                    ]
                 )
-
-            except ValueError:
-                continue
-
-            elapsed = time.monotonic() - start
-            readings.append((elapsed, counts))
-
-            if live_monitor is not None:
-                live_monitor.update(elapsed, counts)
-    finally:
-        if live_monitor is not None:
-            live_monitor.finish_capture()
+                csv_file.flush()
+        finally:
+            if baseline_counts is not None:
+                live_monitor.finish_capture()
 
     if len(readings) < 10:
         raise RuntimeError(
@@ -382,7 +387,7 @@ def main():
     parser.add_argument(
         "--measurement-seconds",
         type=float,
-        default=200.0,
+        default=20.0,
         help="Loaded measurement capture duration in seconds"
     )
 
@@ -511,15 +516,11 @@ def main():
     )
     print(f"Live plot CSV: {csv_path}")
 
-    live_monitor = None
-
-    if args.live_plot or args.live_readout:
-        live_monitor = LiveMonitor(
-            slope,
-            args.live_plot,
-            args.live_readout,
-            csv_path
-        )
+    live_monitor = LiveMonitor(
+        slope,
+        args.live_plot,
+        args.live_readout
+    )
 
     # ========================================
     # CONNECT TO ARDUINO
@@ -553,7 +554,10 @@ def main():
             "STEP 1: REMOVE ALL WEIGHT.",
             args.seconds,
             args.window,
-            slope
+            slope,
+            csv_path,
+            "step_1_baseline",
+            live_monitor
         )
 
         # ====================================
@@ -567,6 +571,8 @@ def main():
             args.measurement_seconds,
             args.window,
             slope,
+            csv_path,
+            "step_2_loaded",
             live_monitor=live_monitor,
             baseline_counts=zero_before
         )
@@ -581,7 +587,10 @@ def main():
             "(ZERO-RETURN CHECK).",
             args.seconds,
             args.window,
-            slope
+            slope,
+            csv_path,
+            "step_3_zero_return",
+            live_monitor
         )
 
     # ========================================
