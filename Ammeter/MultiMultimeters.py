@@ -5,8 +5,8 @@ from pathlib import Path
 
 import pyvisa
 
-CURRENT_RESOURCE = "ASRL9::INSTR"  # COM9
-VOLTAGE_RESOURCE = "ASRL10::INSTR"  # COM10
+CURRENT_RESOURCE = "ASRL11::INSTR"  # COM9
+VOLTAGE_RESOURCE = "ASRL9::INSTR"  # COM11
 SAMPLE_INTERVAL_S = 0.04
 TIMEOUT_MS = 10000
 
@@ -72,7 +72,7 @@ try:
             try:
                 voltage_volts = float(voltage_meter.query(":FETCh?").strip())
             except pyvisa.errors.VisaIOError as error:
-                print(f"t = {elapsed:.3f} s, COM10 voltage read failed: {error}", flush=True)
+                print(f"t = {elapsed:.3f} s, COM11 voltage read failed: {error}", flush=True)
 
             # Record a row if at least one instrument returned a valid reading.
             if current_amps != "" or voltage_volts != "":
