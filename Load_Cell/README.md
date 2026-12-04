@@ -83,6 +83,27 @@ python -m pip install matplotlib
 The two calibration CSVs are looked up beside `scale.py` by default. To use
 different files, provide `--low` and `--high` paths.
 
+## Indefinite loaded measurement
+
+`scale_indefinitely.py` follows the same three phases and calibration as
+`scale.py`, but records the loaded phase until you press Ctrl+C in the
+terminal. After the interrupt, it proceeds to the zero-return check. The
+loaded force is printed in the terminal while recording; this variant has no
+live plot.
+
+Run it with the serial port, for example:
+
+```powershell
+python scale_indefinitely.py COM4
+```
+
+Its CSV is saved under a date-named folder beside the script as
+`[HH-MM-SS]_Scale_Indef.csv`. The CSV records an absolute local ISO timestamp
+for each Arduino reading instead of elapsed seconds. As with `scale.py`, the
+baseline and zero-return phases use the `--seconds` duration and averaging
+window; the loaded-phase average uses the final averaging window before
+Ctrl+C.
+
 ## Step-by-step user guide
 
 1. Connect the load cell to its amplifier and the amplifier to the Arduino.
