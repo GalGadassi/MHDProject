@@ -1,4 +1,9 @@
-"""Plot variables from a Master_DAQ event-based CSV."""
+"""Plot variables from a Master_DAQ event-based CSV.
+
+Set CSV_FILE below to choose the input run. Relative paths start from this
+script's folder. Use command-line options to select variables/phases, adjust
+power matching or line-gap limits, and save the figure.
+"""
 
 import argparse
 import csv
@@ -10,10 +15,11 @@ from datetime import datetime
 from pathlib import Path
 
 
-# Set this to the CSV you want to plot. Relative paths are resolved from this
-# script's folder. On Windows, use a raw string such as r"C:\path\to\run.csv".
+# USER SETTING: choose the CSV to plot. On Windows, use a raw string for an
+# absolute path, e.g. r"C:\path\to\run.csv"; relative paths use this folder.
 CSV_FILE = "2026-12-04/16-34-41_master_daq.csv"
 
+# Map plot options to their CSV fields, labels, units, and event sources.
 VARIABLES = ("current", "voltage", "adc", "force", "power")
 VARIABLE_COLUMNS = {
     "current": ("current_A", "Current", "A", "current_meter"),
@@ -21,6 +27,8 @@ VARIABLE_COLUMNS = {
     "adc": ("adc_counts", "Load-cell raw ADC", "counts", "arduino"),
     "force": ("force_N", "Load-cell force", "N", "arduino"),
 }
+
+# Define supported DAQ phases and the colors used to shade capture intervals.
 PHASES = (
     "starting",
     "step_1_baseline",
@@ -41,6 +49,7 @@ PHASE_COLORS = {
 REQUIRED_COLUMNS = {"timestamp", "source", "phase", "event_type"}
 
 
+# Store parsed CSV events and numeric plot points in compact immutable records.
 @dataclass(frozen=True)
 class Event:
     time_s: float
@@ -58,6 +67,7 @@ class Point:
 
 
 def parse_args():
+    # Read plotting options, resolve CSV_FILE, and reject invalid settings.
     parser = argparse.ArgumentParser(
         description="Plot time-series data from a Master_DAQ CSV."
     )
@@ -123,6 +133,7 @@ def parse_args():
 
 
 def read_events(csv_path):
+    # Load valid timezone-aware events and sort them chronologically.
     events = []
     skipped_timestamps = 0
     with csv_path.open(newline="", encoding="utf-8-sig") as file:
@@ -169,10 +180,12 @@ def read_events(csv_path):
 
 
 def selected(event, phase):
+    # Apply the optional phase filter consistently to each data series.
     return phase == "all" or event.phase == phase
 
 
 def reading_points(events, variable, phase):
+    # Extract finite numeric values from the correct source and CSV column.
     column, _, _, expected_source = VARIABLE_COLUMNS[variable]
     points = []
     skipped_values = 0
@@ -204,7 +217,7 @@ def reading_points(events, variable, phase):
 
 
 def pair_power(current_points, voltage_points, max_skew_s):
-    """Match each power sample to one unused, nearby reading per meter."""
+    """Pair nearby same-phase readings once each; do not interpolate or reuse."""
     current_by_phase = defaultdict(list)
     voltage_by_phase = defaultdict(list)
     for point in current_points:
@@ -236,6 +249,7 @@ def pair_power(current_points, voltage_points, max_skew_s):
                 j += 1
                 continue
 
+            # Keep the closest chronological pair when the next sample is nearer.
             absolute_skew = abs(skew)
             next_current_skew = (
                 abs(currents[i + 1].time_s - voltage.time_s)
@@ -273,6 +287,7 @@ def pair_power(current_points, voltage_points, max_skew_s):
 
 
 def phase_spans(events, phase_filter, origin_s, end_s):
+    # Convert phase boundary events to elapsed-time intervals for plot shading.
     open_phases = {}
     spans = []
     for event in events:
@@ -291,6 +306,7 @@ def phase_spans(events, phase_filter, origin_s, end_s):
 
 
 def plot_line(axis, points, origin_s, color, max_line_gap_s):
+    # Plot points in time order and break lines at phase changes or long gaps.
     points.sort(key=lambda point: point.time_s)
     x_values = []
     y_values = []
@@ -318,6 +334,7 @@ def plot_line(axis, points, origin_s, color, max_line_gap_s):
 
 
 def create_plot(args, events):
+    # Prepare selected series, including asynchronous power pairs if requested.
     try:
         import matplotlib.pyplot as plt
         from matplotlib.patches import Patch
@@ -372,6 +389,7 @@ def create_plot(args, events):
             "phase filter, and power skew limit."
         )
 
+    # Create stacked panels that share a single elapsed-time axis.
     figure, axes = plt.subplots(
         len(available),
         1,
@@ -385,6 +403,7 @@ def create_plot(args, events):
         "Elapsed time from first CSV event"
     )
 
+    # Shade recorded capture phases and add a compact legend.
     spans = phase_spans(events, args.phase, origin_s, end_s)
     phase_handles = []
     for phase, start_x, end_x in spans:
@@ -413,6 +432,7 @@ def create_plot(args, events):
         "force": ("Load-cell force", "Force (N)"),
         "power": ("Electrical power", "Power (W)"),
     }
+    # Draw each available series with its unit label and a common time scale.
     for index, (axis, variable) in enumerate(zip(axes, available)):
         _, y_label = labels[variable]
         plot_line(
@@ -424,14 +444,14 @@ def create_plot(args, events):
         )
         axis.set_ylabel(y_label)
         axis.grid(True, alpha=0.3)
-        axis.set_title(labels[variable][0], loc="left", fontsize=10)
         if index == 0 and phase_handles:
             axis.legend(handles=phase_handles, loc="best", fontsize="small")
 
     axes[-1].set_xlabel("Time since first CSV event (s)")
     figure.align_ylabels(axes)
-    figure.tight_layout(rect=(0, 0, 1, 0.94))
+    figure.tight_layout(rect=(0, 0, 1, 0.94), h_pad=2.5)
 
+    # Save the requested image, then show the interactive window unless disabled.
     if args.save:
         output_path = args.save.expanduser()
         output_path.parent.mkdir(parents=True, exist_ok=True)
@@ -444,6 +464,7 @@ def create_plot(args, events):
 
 
 def main():
+    # Load the configured run and generate its plot.
     args = parse_args()
     try:
         events = read_events(args.csv_file)
