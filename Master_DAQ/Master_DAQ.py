@@ -525,8 +525,9 @@ def parse_args():
     parser = argparse.ArgumentParser(
         description="Acquire two BK 2831E meters and an Arduino HX711 stream."
     )
-    parser.add_argument("--current-resource", default="ASRL12::INSTR")
-    parser.add_argument("--voltage-resource", default="ASRL9::INSTR")
+    ##CHANGE THESE TO MATCH THE COM PORTS IN DEVICE MANAGER
+    parser.add_argument("--current-resource", default="ASRL9::INSTR")
+    parser.add_argument("--voltage-resource", default="ASRL11::INSTR")
     parser.add_argument("--arduino-port", default="COM8")
     parser.add_argument("--sample-interval", type=float, default=0.04)
     parser.add_argument("--seconds", type=float, default=20.0)
