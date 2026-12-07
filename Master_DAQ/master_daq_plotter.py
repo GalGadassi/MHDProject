@@ -17,7 +17,7 @@ from pathlib import Path
 
 # USER SETTING: choose the CSV to plot. On Windows, use a raw string for an
 # absolute path, e.g. r"C:\path\to\run.csv"; relative paths use this folder.
-CSV_FILE = "2026-12-04/16-34-41_master_daq.csv"
+CSV_FILE = r"2026-12-07\12-45-20_master_daq_test1_rev.csv"  # "2026-12-04/16-34-41_master_daq.csv"
 
 # Map plot options to their CSV fields, labels, units, and event sources.
 VARIABLES = ("current", "voltage", "adc", "force", "power")
