@@ -1,5 +1,7 @@
 # BK Precision 2831E DC Current and Voltage Logger
 
+**TLDR:** `MultiMultimeters.py` reads DC current and voltage from two B&K Precision 2831E meters and logs successful measurements to timestamped CSV files.
+
 `MultiMultimeters.py` reads DC current and DC voltage from two B&K Precision 2831E multimeters, prints readings to the terminal, and saves successful readings to a CSV file. It uses PyVISA over the meters’ serial/USB virtual-COM connections.
 
 ## Requirements

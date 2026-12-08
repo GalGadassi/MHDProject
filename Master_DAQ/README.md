@@ -1,5 +1,7 @@
 # Master data acquisition
 
+**TLDR:** `Master_DAQ.py` combines current, voltage, and load-cell measurements into a timestamped CSV while displaying live readings and allowing three-phase force measurements.
+
 [`Master_DAQ.py`](./Master_DAQ.py) acquires DC current and voltage from two
 B&K Precision 2831E multimeters while recording HX711 load-cell readings
 streamed by an Arduino. It displays the latest values in the terminal and

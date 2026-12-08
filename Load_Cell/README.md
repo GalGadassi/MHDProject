@@ -1,5 +1,7 @@
 # Load-cell measurement
 
+**TLDR:** `scale.py` reads live HX711 load-cell measurements through an Arduino, calibrates ADC readings to grams and newtons, and checks for drift and zero return.
+
 `scale.py` reads HX711 ADC counts streamed by an Arduino, applies the
 calibration data in the two summary CSVs, and reports the change in load as
 mass-equivalent grams and force in newtons. It also checks for drift and
