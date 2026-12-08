@@ -305,34 +305,56 @@ measurements.
 ## Correcting load-cell ADC zeroing
 
 [`Data-Analysis-MDAQ.py`](./Data-Analysis-MDAQ.py) averages all valid Arduino
-ADC readings in `step_1_baseline` and `step_3_zero_return`. It linearly
-interpolates the zero offset between those two phase averages across the
-loaded `step_2_loaded` phase, then subtracts that estimated offset from each
-loaded ADC reading. `adc_counts_corrected` is populated only for loaded
-Arduino readings and appears immediately after `message`. The input file is
-preserved; by default the output is named `INPUT_corrected.csv` beside it.
+ADC readings and their timestamps in `step_1_baseline` and
+`step_3_zero_return`. It linearly interpolates the zero offset between those
+phase averages across the loaded `step_2_loaded` phase, then subtracts the
+estimated offset from each loaded ADC reading. The outputs are
+`adc_counts_corrected` and `force_N_corrected`, populated only for loaded
+Arduino readings. Corrected force uses the run's recorded
+`calibration_slope_counts_per_g`:
 
-Set `CSV_FILE` near the top of `Data-Analysis-MDAQ.py` to the input event
-CSV, then run the script from any working directory:
+```text
+corrected force (N) = corrected ADC counts / calibration sensitivity (counts/g) * 0.00980665
+```
+
+Corrected ADC counts are a *relative* signal, not the original approximately
+6.8-million raw HX711 count value. Fractional counts are expected because the
+zero is calculated from phase averages and linearly interpolated. For example,
+369.885 corrected counts with the example run's sensitivity of 2489.718
+counts/g correspond to about 0.1486 g or 0.00146 N. The original
+`adc_counts` and `force_N` columns remain unchanged.
+
+Set `CSV_FILE` near the top of `Data-Analysis-MDAQ.py` to a single input CSV
+or a date folder, then run the script from any working directory:
 
 ```powershell
 python Data-Analysis-MDAQ.py
 ```
 
-As with the plotter, relative CSV paths are resolved from the script's folder;
-absolute paths are also supported.
+Relative paths are resolved from the script's folder; absolute paths are also
+supported. For a folder, the script processes matching CSV files directly
+inside it with names of the form `HH-MM-SS_master_daq*.csv`. The processed
+files go into a sibling folder named with `_corrected` appended to the input
+folder name, and each filename gets a `_corrected` suffix. For example,
+`2026-12-07\15-57-39_master_daq.csv` becomes
+`2026-12-07_corrected\15-57-39_master_daq_corrected.csv`. The input files are
+never overwritten. Files missing either zero phase, loaded readings, or
+calibration sensitivity are reported as failed while the remaining files
+continue processing.
 
-By default, the script plots raw and corrected ADC counts. Choose a series,
-phase, output CSV, or plot image as needed:
+For a single-file input, the script plots raw ADC counts, corrected ADC
+counts, and corrected force by default. Choose a series, phase, output
+location, or plot image/folder as needed:
 
 ```powershell
-python Data-Analysis-MDAQ.py --variables corrected --phase step_2_loaded --save "plots\corrected.png" --no-show
-python Data-Analysis-MDAQ.py --output "processed\run.csv" --no-plot
+python Data-Analysis-MDAQ.py --variables corrected force_corrected --phase step_2_loaded --save "plots" --no-show
+python Data-Analysis-MDAQ.py --output "processed" --no-plot
 ```
 
-The script requires valid timestamped ADC readings in both zero phases and
-the loaded phase. It reports the two phase means and their zero-return shift.
-It does not alter the recorded `adc_counts`, `force_N`, or other event data.
+For folder input, `--output` sets the output directory and `--save` sets a
+directory for one plot image per run. Use `--no-plot` for a processing-only
+batch. For a single-file input, `--output` is a CSV file path and `--save` is
+an image path.
 
 ## Troubleshooting
 

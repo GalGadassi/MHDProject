@@ -7,19 +7,22 @@ script's folder.
 import argparse
 import csv
 import math
+import re
 import sys
 from datetime import datetime
 from pathlib import Path
 from statistics import mean
 
 # USER SETTING: choose the CSV to process. Relative paths use this folder.
-CSV_FILE = r"2026-12-07\16-03-57_master_daq.csv"#"2026-12-07\15-17-26_master_daq.csv"
+CSV_FILE = r"2026-12-07"
 
 BASELINE_PHASE = "step_1_baseline"
 LOADED_PHASE = "step_2_loaded"
 ZERO_RETURN_PHASE = "step_3_zero_return"
+GRAM_FORCE_TO_NEWTON = 0.00980665
 REQUIRED_COLUMNS = {"timestamp", "source", "phase", "event_type", "adc_counts"}
-VARIABLES = ("raw", "corrected")
+VARIABLES = ("raw", "corrected", "force_corrected")
+RUN_FILENAME = re.compile(r"^\d{2}-\d{2}-\d{2}_master_daq.*\.csv$", re.IGNORECASE)
 PHASES = (
     "starting",
     BASELINE_PHASE,
@@ -36,7 +39,10 @@ def parse_args():
     parser.add_argument(
         "--output",
         type=Path,
-        help="Output CSV path (default: INPUT_corrected.csv)",
+        help=(
+            "Output CSV path for one input file; output directory for a folder "
+            "(defaults to a sibling *_corrected folder)"
+        ),
     )
     parser.add_argument(
         "--variables",
@@ -44,7 +50,7 @@ def parse_args():
         choices=VARIABLES,
         default=list(VARIABLES),
         metavar="VARIABLE",
-        help="ADC series to plot (default: raw and corrected)",
+        help="Series to plot (default: raw, corrected ADC, and corrected force)",
     )
     parser.add_argument(
         "--phase",
@@ -55,8 +61,8 @@ def parse_args():
     parser.add_argument(
         "--save",
         type=Path,
-        metavar="IMAGE",
-        help="Save the plot to an image file",
+        metavar="IMAGE_OR_FOLDER",
+        help="Save a single-file plot as an image, or batch plots in a folder",
     )
     parser.add_argument(
         "--no-show",
@@ -69,6 +75,8 @@ def parse_args():
         help="Only write the corrected CSV",
     )
     args = parser.parse_args()
+    if args.save:
+        args.save = args.save.expanduser()
     if not CSV_FILE.strip():
         parser.error(
             "Set CSV_FILE near the top of Data-Analysis-MDAQ.py before running."
@@ -76,17 +84,45 @@ def parse_args():
     csv_path = Path(CSV_FILE).expanduser()
     if not csv_path.is_absolute():
         csv_path = Path(__file__).resolve().parent / csv_path
-    if not csv_path.is_file():
-        parser.error(f"CSV_FILE does not point to a file: {csv_path}")
-    args.csv_file = csv_path
-    if args.output is None:
-        args.output = args.csv_file.with_name(
-            f"{args.csv_file.stem}_corrected.csv"
+    if csv_path.is_dir():
+        args.input_directory = csv_path
+        args.csv_files = sorted(
+            path
+            for path in csv_path.iterdir()
+            if (
+                path.is_file()
+                and RUN_FILENAME.fullmatch(path.name)
+                and not path.stem.lower().endswith("_corrected")
+            )
         )
+        if not args.csv_files:
+            parser.error(
+                f"No matching HH-MM-SS_master_daq*.csv files found in: "
+                f"{csv_path}"
+            )
+        if args.output is None:
+            args.output = csv_path.with_name(f"{csv_path.name}_corrected")
+        else:
+            args.output = args.output.expanduser()
+        if args.output.exists() and not args.output.is_dir():
+            parser.error("For folder input, --output must be a directory.")
+        if args.output.resolve() == csv_path.resolve():
+            parser.error("Output directory must be different from the input.")
+        if args.save and args.save.suffix:
+            parser.error("For folder input, --save must be a plot directory.")
+    elif csv_path.is_file():
+        args.input_directory = None
+        args.csv_files = [csv_path]
+        if args.output is None:
+            args.output = csv_path.with_name(f"{csv_path.stem}_corrected.csv")
+        else:
+            args.output = args.output.expanduser()
+        if args.output.exists() and args.output.is_dir():
+            parser.error("For file input, --output must be a CSV file path.")
+        if csv_path.resolve() == args.output.resolve():
+            parser.error("Output CSV must be different from the input CSV.")
     else:
-        args.output = args.output.expanduser()
-    if args.csv_file.resolve() == args.output.resolve():
-        parser.error("Output CSV must be different from the input CSV.")
+        parser.error(f"CSV_FILE does not point to a file or folder: {csv_path}")
     args.variables = list(dict.fromkeys(args.variables))
     return args
 
@@ -173,14 +209,44 @@ def phase_zero(rows, phase):
 
 
 def corrected_fieldnames(fieldnames):
-    names = [name for name in fieldnames if name != "adc_counts_corrected"]
+    derived_columns = {"adc_counts_corrected", "force_N_corrected"}
+    names = [name for name in fieldnames if name not in derived_columns]
     anchor = "message" if "message" in names else "adc_counts"
     insertion_point = names.index(anchor) + 1
-    names.insert(insertion_point, "adc_counts_corrected")
+    names[insertion_point:insertion_point] = [
+        "adc_counts_corrected",
+        "force_N_corrected",
+    ]
     return names
 
 
-def correct_loaded_readings(rows, zero_before, before_time, zero_after, after_time):
+def calibration_slope(rows, input_path):
+    for row in rows:
+        message = row.get("message") or ""
+        key = "calibration_slope_counts_per_g="
+        if row.get("event_type") != "metadata" or key not in message:
+            continue
+        raw_slope = message.split(key, 1)[1].split(";", 1)[0].strip()
+        slope = numeric_value(raw_slope)
+        if slope is None or slope <= 0:
+            raise ValueError(
+                f"Invalid calibration sensitivity in {input_path.name}: "
+                f"{raw_slope!r}"
+            )
+        return slope
+    raise ValueError(
+        f"No calibration_slope_counts_per_g metadata found in {input_path.name}."
+    )
+
+
+def correct_loaded_readings(
+    rows,
+    zero_before,
+    before_time,
+    zero_after,
+    after_time,
+    slope_counts_per_g,
+):
     if after_time <= before_time:
         raise ValueError(
             "The zero-return readings must occur after the baseline readings."
@@ -191,6 +257,7 @@ def correct_loaded_readings(rows, zero_before, before_time, zero_after, after_ti
     corrected_count = 0
     for row in rows:
         row["adc_counts_corrected"] = ""
+        row["force_N_corrected"] = ""
         if (
             row.get("source") != "arduino"
             or row.get("event_type") != "reading"
@@ -209,7 +276,12 @@ def correct_loaded_readings(rows, zero_before, before_time, zero_after, after_ti
 
         fraction = (time_s - before_time) / (after_time - before_time)
         estimated_zero = zero_before + fraction * (zero_after - zero_before)
-        row["adc_counts_corrected"] = str(value - estimated_zero)
+        corrected_counts = value - estimated_zero
+        corrected_force = (
+            corrected_counts / slope_counts_per_g * GRAM_FORCE_TO_NEWTON
+        )
+        row["adc_counts_corrected"] = str(corrected_counts)
+        row["force_N_corrected"] = str(corrected_force)
         corrected_count += 1
 
     if invalid_counts:
@@ -233,7 +305,7 @@ def correct_loaded_readings(rows, zero_before, before_time, zero_after, after_ti
 def write_corrected_csv(output_path, fieldnames, rows):
     output_fields = corrected_fieldnames(fieldnames)
     output_path.parent.mkdir(parents=True, exist_ok=True)
-    with output_path.open("w", newline="", encoding="utf-8") as file:
+    with output_path.open("x", newline="", encoding="utf-8") as file:
         writer = csv.DictWriter(file, fieldnames=output_fields)
         writer.writeheader()
         for row in rows:
@@ -245,13 +317,20 @@ def process_csv(input_path, output_path):
     fieldnames, rows = read_csv(input_path)
     zero_before, before_time = phase_zero(rows, BASELINE_PHASE)
     zero_after, after_time = phase_zero(rows, ZERO_RETURN_PHASE)
+    slope_counts_per_g = calibration_slope(rows, input_path)
     correct_loaded_readings(
-        rows, zero_before, before_time, zero_after, after_time
+        rows,
+        zero_before,
+        before_time,
+        zero_after,
+        after_time,
+        slope_counts_per_g,
     )
     output_fields = write_corrected_csv(output_path, fieldnames, rows)
     print(f"Mean initial zero ({BASELINE_PHASE}): {zero_before:,.3f} counts.")
     print(f"Mean returned zero ({ZERO_RETURN_PHASE}): {zero_after:,.3f} counts.")
     print(f"Zero-return shift: {zero_after - zero_before:+,.3f} counts.")
+    print(f"Calibration sensitivity: {slope_counts_per_g:,.6g} counts/g.")
     print(f"Saved corrected CSV to: {output_path.resolve()}")
     return output_fields, rows
 
@@ -280,6 +359,7 @@ def plot_csv(args, rows):
         values = {
             "raw": numeric_adc(row),
             "corrected": numeric_value(row.get("adc_counts_corrected")),
+            "force_corrected": numeric_value(row.get("force_N_corrected")),
         }
         for variable in points:
             value = values[variable]
@@ -318,6 +398,10 @@ def plot_csv(args, rows):
             "Zero-corrected ADC counts",
             "ADC counts relative to baseline",
         ),
+        "force_corrected": (
+            "Zero-corrected force",
+            "Force (N)",
+        ),
     }
 
     for axis, variable in zip(axes, available):
@@ -348,12 +432,44 @@ def plot_csv(args, rows):
 
 def main():
     args = parse_args()
-    try:
-        _, rows = process_csv(args.csv_file, args.output)
-        if not args.no_plot:
-            plot_csv(args, rows)
-    except (OSError, ValueError) as error:
-        raise SystemExit(str(error)) from error
+    failures = []
+    batch_mode = args.input_directory is not None
+    if batch_mode:
+        args.output.mkdir(parents=True, exist_ok=True)
+        if args.save:
+            args.save.mkdir(parents=True, exist_ok=True)
+        elif not args.no_plot:
+            print(
+                "Batch mode does not open one plot per run; use --save FOLDER "
+                "to save plots."
+            )
+
+    for csv_path in args.csv_files:
+        if batch_mode:
+            output_path = args.output / f"{csv_path.stem}_corrected.csv"
+        else:
+            output_path = args.output
+        args.csv_file = csv_path
+        try:
+            _, rows = process_csv(csv_path, output_path)
+            if not args.no_plot and (not batch_mode or args.save):
+                if batch_mode:
+                    args.save = args.save / f"{csv_path.stem}_corrected.png"
+                try:
+                    plot_csv(args, rows)
+                finally:
+                    if batch_mode:
+                        args.save = args.save.parent
+        except (OSError, ValueError) as error:
+            failures.append((csv_path, error))
+            print(f"Error processing {csv_path.name}: {error}", file=sys.stderr)
+
+    if failures:
+        failed_files = ", ".join(path.name for path, _ in failures)
+        raise SystemExit(
+            f"Processed {len(args.csv_files) - len(failures)} of "
+            f"{len(args.csv_files)} CSV file(s); failed: {failed_files}"
+        )
 
 
 if __name__ == "__main__":
