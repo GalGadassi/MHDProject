@@ -302,6 +302,38 @@ larger than one second by default; change this with `--max-line-gap SECONDS`.
 The plotted lines are visual guides between acquired points, not additional
 measurements.
 
+## Correcting load-cell ADC zeroing
+
+[`Data-Analysis-MDAQ.py`](./Data-Analysis-MDAQ.py) averages all valid Arduino
+ADC readings in `step_1_baseline` and `step_3_zero_return`. It linearly
+interpolates the zero offset between those two phase averages across the
+loaded `step_2_loaded` phase, then subtracts that estimated offset from each
+loaded ADC reading. `adc_counts_corrected` is populated only for loaded
+Arduino readings and appears immediately after `message`. The input file is
+preserved; by default the output is named `INPUT_corrected.csv` beside it.
+
+Set `CSV_FILE` near the top of `Data-Analysis-MDAQ.py` to the input event
+CSV, then run the script from any working directory:
+
+```powershell
+python Data-Analysis-MDAQ.py
+```
+
+As with the plotter, relative CSV paths are resolved from the script's folder;
+absolute paths are also supported.
+
+By default, the script plots raw and corrected ADC counts. Choose a series,
+phase, output CSV, or plot image as needed:
+
+```powershell
+python Data-Analysis-MDAQ.py --variables corrected --phase step_2_loaded --save "plots\corrected.png" --no-show
+python Data-Analysis-MDAQ.py --output "processed\run.csv" --no-plot
+```
+
+The script requires valid timestamped ADC readings in both zero phases and
+the loaded phase. It reports the two phase means and their zero-return shift.
+It does not alter the recorded `adc_counts`, `force_N`, or other event data.
+
 ## Troubleshooting
 
 **A meter resource cannot be opened**
