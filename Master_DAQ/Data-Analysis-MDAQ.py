@@ -14,7 +14,7 @@ from pathlib import Path
 from statistics import mean
 
 # USER SETTING: choose the CSV to process. Relative paths use this folder.
-CSV_FILE = r"2026-12-07"
+CSV_FILE = r"2026-12-08"
 
 BASELINE_PHASE = "step_1_baseline"
 LOADED_PHASE = "step_2_loaded"
