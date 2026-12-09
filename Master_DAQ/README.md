@@ -231,14 +231,24 @@ values.
 `master_daq_plotter.py` reads a saved CSV only; it does not connect to or
 control the meters or Arduino. It creates one Matplotlib figure with separate
 vertically stacked panels sharing a time axis. By default it plots current,
-voltage, raw load-cell ADC counts, recorded load-cell force, and calculated
-electrical power.
+voltage, load-cell ADC counts, load-cell force, and calculated electrical
+power. Corrected ADC counts and corrected force are selected by default.
 
-First open `master_daq_plotter.py` and set `CSV_FILE` near the top to the
-CSV you want to inspect. On Windows, use a raw string with backslashes:
+Set `CSV_FILE` near the top of `master_daq_plotter.py` to either one corrected
+CSV produced by `Data-Analysis-MDAQ.py` or a folder of run CSVs. The
+`USE_CORRECTED_ADC` and
+`USE_CORRECTED_FORCE` settings both default to `True`; set either one to
+`False` to plot that variable's original raw column instead. These choices
+are independent. Corrected CSVs include `adc_counts_corrected` and
+`force_N_corrected`, populated in the loaded phase. Corrected ADC counts are
+relative to the interpolated zero and are not the raw, multi-million-count
+HX711 values. To use an uncorrected acquisition CSV, set both corrected-data
+settings to `False`.
+
+On Windows, use a raw string with backslashes for an absolute CSV path:
 
 ```python
-CSV_FILE = r"C:\Users\Admin\OneDrive - Queen's University\Desktop\MHDProject\MHDProject\Master_DAQ\2026-12-04\16-34-41_master_daq.csv"
+CSV_FILE = r"C:\Users\Admin\OneDrive - Queen's University\Desktop\MHDProject\MHDProject\Master_DAQ\2026-12-07_corrected\12-45-20_master_daq_test1_rev_corrected.csv"
 ```
 
 An absolute path is recommended. Relative paths are resolved from the
@@ -249,15 +259,30 @@ folder without a CSV positional argument:
 python master_daq_plotter.py
 ```
 
-By default a Matplotlib window opens. To save an image as well:
+When `CSV_FILE` is a folder, the plotter processes matching CSV files directly
+inside that folder, in filename order. It recognizes names matching
+`HH-MM-SS_master_daq*.csv`, including corrected files with a
+`_corrected.csv` suffix. Each Matplotlib window blocks until closed, then the
+next file's plot is shown. For example:
 
-```powershell
-python master_daq_plotter.py --save "plots\run_comparison.png"
+```python
+CSV_FILE = r"C:\path\to\Master_DAQ\2026-12-07_corrected"
 ```
 
-The image path is relative to the current working directory unless it is
-absolute. Use `--no-show` with `--save` to save without opening a window, for
-example on a headless computer.
+By default a Matplotlib window opens for each file. To also save one PNG per
+CSV into an output folder:
+
+```powershell
+python master_daq_plotter.py --save "plots"
+```
+
+For a single CSV, `--save` takes an image path; for a folder, it takes an
+output directory and images are named after their CSVs. Save paths are
+relative to the current working directory unless absolute. Use `--no-show`
+with `--save` to batch-save without opening windows, such as on a headless
+computer. If one file is invalid or lacks the selected corrected-data
+columns, the plotter reports that file and continues with the remaining runs;
+it summarizes failures when the batch finishes.
 
 Select only the variables or phase of interest with `--variables` and
 `--phase`:
@@ -341,6 +366,32 @@ folder name, and each filename gets a `_corrected` suffix. For example,
 never overwritten. Files missing either zero phase, loaded readings, or
 calibration sensitivity are reported as failed while the remaining files
 continue processing.
+
+After correction, set `CSV_FILE` to the generated folder ending in
+`_corrected` to analyze steady-state force. Set the two steady-state
+parameters near `CSV_FILE` in `Data-Analysis-MDAQ.py`:
+
+```python
+STEADY_WINDOW_S = 5.0
+STEADY_MAX_VARIATION_N = 0.001
+```
+
+Run normally with `python Data-Analysis-MDAQ.py`; command-line options
+`--steady-window-s` and `--steady-max-variation-n` can optionally override
+the code settings. The window value is in seconds; the variation is the
+maximum allowed force range (`max - min`) in newtons inside each sliding
+check window. Consecutive passing windows are combined;
+a failed window separates passing groups. If the time spans of two groups
+overlap, the shared span is split at its midpoint so the reported segments
+remain distinct. For each segment, the script reports its
+start and end timestamps, duration, number of readings, average corrected
+force across the entire segment, and full-segment force range. Each included
+sliding window must meet the specified maximum variation. It analyzes only
+loaded Arduino readings with valid `force_N_corrected` values. If no segment
+meets the selected criteria, that is reported for the file.
+The configured window is the test-window width, not a minimum duration for
+the final reported segment; overlapping segment spans are split at their
+midpoint to avoid counting the same readings twice.
 
 For a single-file input, the script plots raw ADC counts, corrected ADC
 counts, and corrected force by default. Choose a series, phase, output
