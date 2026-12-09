@@ -9,16 +9,19 @@ import csv
 import math
 import re
 import sys
+from collections import deque
 from datetime import datetime
 from pathlib import Path
 from statistics import mean
 
 # USER SETTING: choose the CSV to process. Relative paths use this folder.
-CSV_FILE = r"2026-12-07_corrected"
+CSV_FILE = r"2026-12-08_corrected"
 
 # USER SETTINGS: steady-state window width (seconds) and max force range (N).
-STEADY_WINDOW_S = 30.0
-STEADY_MAX_VARIATION_N = 0.0025
+STEADY_WINDOW_S = 18.0
+STEADY_MAX_VARIATION_N = 0.005
+POWER_MAX_SKEW_S = 0.1
+SUMMARY_FILENAME = "steady_state_thrust_power_summary.csv"
 
 BASELINE_PHASE = "step_1_baseline"
 LOADED_PHASE = "step_2_loaded"
@@ -259,112 +262,278 @@ def corrected_force_points(csv_path):
 
 
 def steady_state_segments(points, window_s, maximum_variation_n):
-    """Find maximal spans covered by overlapping steady fixed-duration windows."""
+    """Return the longest interval meeting duration and full-range limits."""
     times = [point[0] for point in points]
     forces = [point[1] for point in points]
-    windows = []
-    end_index = 0
+    minimum_indices = deque()
+    maximum_indices = deque()
+    right = 0
+    longest = None
 
-    for start_index, start_time in enumerate(times):
-        end_index = max(end_index, start_index + 1)
-        while (
-            end_index < len(times)
-            and times[end_index] - start_time < window_s
-        ):
-            end_index += 1
-        if end_index >= len(times):
-            break
-        window_forces = forces[start_index : end_index + 1]
-        variation_n = max(window_forces) - min(window_forces)
-        windows.append(
-            (
-                start_time,
-                times[end_index],
-                variation_n,
-                variation_n <= maximum_variation_n,
+    for left in range(len(points)):
+        if right < left:
+            right = left
+        while right < len(points):
+            force = forces[right]
+            minimum = min(
+                force,
+                forces[minimum_indices[0]] if minimum_indices else force,
             )
-        )
+            maximum = max(
+                force,
+                forces[maximum_indices[0]] if maximum_indices else force,
+            )
+            if maximum - minimum > maximum_variation_n:
+                break
 
-    candidate_segments = []
-    index = 0
-    while index < len(windows):
-        if not windows[index][3]:
-            index += 1
-            continue
+            while minimum_indices and forces[minimum_indices[-1]] >= force:
+                minimum_indices.pop()
+            minimum_indices.append(right)
+            while maximum_indices and forces[maximum_indices[-1]] <= force:
+                maximum_indices.pop()
+            maximum_indices.append(right)
+            right += 1
 
-        group_start = index
-        while index < len(windows) and windows[index][3]:
-            index += 1
-        group_end = index - 1
-        candidate_segments.append(
-            [
-                windows[group_start][0],
-                windows[group_end][1],
-                max(window[2] for window in windows[group_start : group_end + 1]),
-            ]
-        )
-
-    # Distinct groups can have overlapping window spans around a failed window.
-    for previous, following in zip(candidate_segments, candidate_segments[1:]):
-        if previous[1] > following[0]:
-            boundary = (previous[1] + following[0]) / 2
-            previous[1] = boundary
-            following[0] = boundary
-
-    segments = []
-    for start_time, end_time, maximum_window_variation_n in candidate_segments:
-        if end_time <= start_time:
-            continue
-        values = [
-            force
-            for time_s, force in points
-            if start_time <= time_s <= end_time
-        ]
-        if values:
-            segments.append(
-                {
-                    "start": start_time,
-                    "end": end_time,
-                    "duration": end_time - start_time,
-                    "average_force_n": mean(values),
-                    "maximum_variation_n": max(values) - min(values),
-                    "maximum_window_variation_n": maximum_window_variation_n,
-                    "sample_count": len(values),
+        end = right - 1
+        if end >= left and times[end] - times[left] >= window_s:
+            duration = times[end] - times[left]
+            if longest is None or duration > longest["duration"]:
+                segment_forces = forces[left : end + 1]
+                longest = {
+                    "start": times[left],
+                    "end": times[end],
+                    "duration": duration,
+                    "average_force_n": mean(segment_forces),
+                    "minimum_force_n": min(segment_forces),
+                    "maximum_force_n": max(segment_forces),
+                    "maximum_variation_n": (
+                        max(segment_forces) - min(segment_forces)
+                    ),
+                    "sample_count": len(segment_forces),
                 }
+
+        if minimum_indices and minimum_indices[0] == left:
+            minimum_indices.popleft()
+        if maximum_indices and maximum_indices[0] == left:
+            maximum_indices.popleft()
+
+    return [longest] if longest is not None else []
+
+
+def loaded_meter_readings(csv_path):
+    required = {
+        "timestamp",
+        "source",
+        "phase",
+        "event_type",
+        "current_A",
+        "voltage_V",
+    }
+    currents = []
+    voltages = []
+    invalid = 0
+    with csv_path.open(newline="", encoding="utf-8-sig") as file:
+        reader = csv.DictReader(file)
+        missing = required.difference(reader.fieldnames or [])
+        if missing:
+            raise ValueError(
+                f"CSV is missing electrical-reading columns: "
+                f"{', '.join(sorted(missing))}"
             )
-    return segments
+        for row in reader:
+            if (
+                row.get("phase") != LOADED_PHASE
+                or row.get("event_type") != "reading"
+            ):
+                continue
+            time_s = timestamp_seconds(row)
+            if time_s is None:
+                invalid += 1
+                continue
+            if row.get("source") == "current_meter":
+                value = numeric_value(row.get("current_A"))
+                if value is not None:
+                    currents.append((time_s, value))
+                else:
+                    invalid += 1
+            elif row.get("source") == "voltage_meter":
+                value = numeric_value(row.get("voltage_V"))
+                if value is not None:
+                    voltages.append((time_s, value))
+                else:
+                    invalid += 1
+
+    if invalid:
+        print(
+            f"Warning: ignored {invalid} invalid loaded meter reading(s) in "
+            f"{csv_path.name}.",
+            file=sys.stderr,
+        )
+    return sorted(currents), sorted(voltages)
+
+
+def paired_power_in_interval(currents, voltages, start_s, end_s):
+    """Pair closest same-phase readings once, matching the DAQ plotter."""
+    pairs = []
+    current_index = 0
+    voltage_index = 0
+    while current_index < len(currents) and voltage_index < len(voltages):
+        current = currents[current_index]
+        voltage = voltages[voltage_index]
+        skew = current[0] - voltage[0]
+
+        if skew < -POWER_MAX_SKEW_S:
+            current_index += 1
+            continue
+        if skew > POWER_MAX_SKEW_S:
+            voltage_index += 1
+            continue
+
+        absolute_skew = abs(skew)
+        next_current_skew = (
+            abs(currents[current_index + 1][0] - voltage[0])
+            if current_index + 1 < len(currents)
+            else math.inf
+        )
+        next_voltage_skew = (
+            abs(current[0] - voltages[voltage_index + 1][0])
+            if voltage_index + 1 < len(voltages)
+            else math.inf
+        )
+
+        if next_current_skew < absolute_skew:
+            current_index += 1
+        elif next_voltage_skew < absolute_skew:
+            voltage_index += 1
+        else:
+            midpoint = (current[0] + voltage[0]) / 2
+            if start_s <= midpoint <= end_s:
+                pairs.append(
+                    {
+                        "time": midpoint,
+                        "current_a": current[1],
+                        "voltage_v": voltage[1],
+                        "power_w": current[1] * voltage[1],
+                        "skew_s": absolute_skew,
+                    }
+                )
+            current_index += 1
+            voltage_index += 1
+    return pairs
 
 
 def analyze_corrected_csv(csv_path, window_s, maximum_variation_n):
     points = corrected_force_points(csv_path)
     segments = steady_state_segments(points, window_s, maximum_variation_n)
-    print(f"\n{csv_path.name}")
     if not segments:
-        print(
-            f"  No steady-state segment found with a {window_s:g} s window "
-            f"and maximum variation {maximum_variation_n:g} N."
+        raise ValueError(
+            f"No steady-state segment at least {window_s:g} s long with a "
+            f"full-segment force range no greater than "
+            f"{maximum_variation_n:g} N."
         )
-        return
+    segment = segments[0]
+    currents, voltages = loaded_meter_readings(csv_path)
+    power_pairs = paired_power_in_interval(
+        currents, voltages, segment["start"], segment["end"]
+    )
+    powers = [pair["power_w"] for pair in power_pairs]
+    currents_in_segment = [pair["current_a"] for pair in power_pairs]
+    voltages_in_segment = [pair["voltage_v"] for pair in power_pairs]
+    skews = [pair["skew_s"] for pair in power_pairs]
 
-    for index, segment in enumerate(segments, start=1):
-        start = datetime.fromtimestamp(segment["start"]).astimezone().isoformat(
-            timespec="milliseconds"
-        )
-        end = datetime.fromtimestamp(segment["end"]).astimezone().isoformat(
-            timespec="milliseconds"
-        )
+    def average_or_empty(values):
+        return mean(values) if values else ""
+
+    start = datetime.fromtimestamp(segment["start"]).astimezone().isoformat(
+        timespec="milliseconds"
+    )
+    end = datetime.fromtimestamp(segment["end"]).astimezone().isoformat(
+        timespec="milliseconds"
+    )
+    summary = {
+        "run_file": csv_path.name,
+        "steady_start": start,
+        "steady_end": end,
+        "steady_duration_s": segment["duration"],
+        "force_sample_count": segment["sample_count"],
+        "mean_steady_thrust_N": segment["average_force_n"],
+        "steady_force_min_N": segment["minimum_force_n"],
+        "steady_force_max_N": segment["maximum_force_n"],
+        "steady_force_range_N": segment["maximum_variation_n"],
+        "mean_current_A": average_or_empty(currents_in_segment),
+        "mean_voltage_V": average_or_empty(voltages_in_segment),
+        "mean_electrical_power_W": average_or_empty(powers),
+        "matched_power_pairs": len(power_pairs),
+        "maximum_pair_skew_s": max(skews) if skews else "",
+    }
+    return summary
+
+
+def write_run_summary(output_path, summaries):
+    fieldnames = [
+        "run_file",
+        "steady_start",
+        "steady_end",
+        "steady_duration_s",
+        "force_sample_count",
+        "mean_steady_thrust_N",
+        "steady_force_min_N",
+        "steady_force_max_N",
+        "steady_force_range_N",
+        "mean_current_A",
+        "mean_voltage_V",
+        "mean_electrical_power_W",
+        "matched_power_pairs",
+        "maximum_pair_skew_s",
+    ]
+    with output_path.open("w", newline="", encoding="utf-8") as file:
+        writer = csv.DictWriter(file, fieldnames=fieldnames)
+        writer.writeheader()
+        writer.writerows(summaries)
+
+
+def print_run_summary(summaries, output_path):
+    print("\nLongest steady-state segment per run")
+    print(
+        f"{'Run':48} {'Duration (s)':>12} {'Mean thrust (N)':>17} "
+        f"{'Mean power (W)':>17} {'Power pairs':>12}"
+    )
+    for summary in summaries:
+        power = summary["mean_electrical_power_W"]
+        power_text = f"{power:+.6g}" if power != "" else "n/a"
         print(
-            f"  Steady segment {index}: "
-            f"{start} to {end} "
-            f"({segment['duration']:.3f} s, {segment['sample_count']} samples)"
+            f"{summary['run_file'][:48]:48} "
+            f"{summary['steady_duration_s']:12.1f} "
+            f"{summary['mean_steady_thrust_N']:+17.6g} "
+            f"{power_text:>17} "
+            f"{summary['matched_power_pairs']:12d}"
         )
-        print(
-            f"    Average corrected force: "
-            f"{segment['average_force_n']:+.9g} N; "
-            f"maximum window variation: "
-            f"{segment['maximum_window_variation_n']:.9g} N; "
-            f"full-segment range: {segment['maximum_variation_n']:.9g} N"
+
+    paired = [
+        summary
+        for summary in summaries
+        if summary["mean_electrical_power_W"] != ""
+    ]
+    if len(paired) >= 2:
+        thrusts = [summary["mean_steady_thrust_N"] for summary in paired]
+        powers = [summary["mean_electrical_power_W"] for summary in paired]
+        thrust_mean = mean(thrusts)
+        power_mean = mean(powers)
+        numerator = sum(
+            (thrust - thrust_mean) * (power - power_mean)
+            for thrust, power in zip(thrusts, powers)
         )
+        denominator = math.sqrt(
+            sum((thrust - thrust_mean) ** 2 for thrust in thrusts)
+            * sum((power - power_mean) ** 2 for power in powers)
+        )
+        if denominator:
+            print(
+                "Across-run Pearson correlation (descriptive only): "
+                f"r={numerator / denominator:+.4f} "
+                f"(n={len(paired)} runs)."
+            )
+    print(f"Saved summary CSV: {output_path.resolve()}")
 
 
 def phase_zero(rows, phase):
@@ -637,12 +806,15 @@ def main():
     args = parse_args()
     if args.corrected_analysis:
         failures = []
+        summaries = []
         for csv_path in args.csv_files:
             try:
-                analyze_corrected_csv(
-                    csv_path,
-                    args.steady_window_s,
-                    args.steady_max_variation_n,
+                summaries.append(
+                    analyze_corrected_csv(
+                        csv_path,
+                        args.steady_window_s,
+                        args.steady_max_variation_n,
+                    )
                 )
             except (OSError, ValueError) as error:
                 failures.append((csv_path, error))
@@ -650,6 +822,10 @@ def main():
                     f"Error analyzing {csv_path.name}: {error}",
                     file=sys.stderr,
                 )
+        summary_path = args.input_directory / SUMMARY_FILENAME
+        if summaries:
+            write_run_summary(summary_path, summaries)
+            print_run_summary(summaries, summary_path)
         if failures:
             failed_files = ", ".join(path.name for path, _ in failures)
             raise SystemExit(

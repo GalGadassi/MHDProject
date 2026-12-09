@@ -372,26 +372,34 @@ After correction, set `CSV_FILE` to the generated folder ending in
 parameters near `CSV_FILE` in `Data-Analysis-MDAQ.py`:
 
 ```python
-STEADY_WINDOW_S = 5.0
-STEADY_MAX_VARIATION_N = 0.001
+STEADY_WINDOW_S = 18.0
+STEADY_MAX_VARIATION_N = 0.005
 ```
 
 Run normally with `python Data-Analysis-MDAQ.py`; command-line options
 `--steady-window-s` and `--steady-max-variation-n` can optionally override
-the code settings. The window value is in seconds; the variation is the
-maximum allowed force range (`max - min`) in newtons inside each sliding
-check window. Consecutive passing windows are combined;
-a failed window separates passing groups. If the time spans of two groups
-overlap, the shared span is split at its midpoint so the reported segments
-remain distinct. For each segment, the script reports its
-start and end timestamps, duration, number of readings, average corrected
-force across the entire segment, and full-segment force range. Each included
-sliding window must meet the specified maximum variation. It analyzes only
-loaded Arduino readings with valid `force_N_corrected` values. If no segment
-meets the selected criteria, that is reported for the file.
-The configured window is the test-window width, not a minimum duration for
-the final reported segment; overlapping segment spans are split at their
-midpoint to avoid counting the same readings twice.
+the code settings. The window value is the minimum segment duration in
+seconds; the variation is the maximum allowed full-segment force range
+(`max - min`) in newtons. For each run, the script selects the longest
+loaded interval meeting both limits and reports its start/end timestamps,
+duration, sample count, mean corrected thrust/force, and measured range.
+
+The current 18 s / 0.005 N settings were checked against all 11 complete runs
+in the `2026-12-07_corrected` folder: every run has a qualifying segment, and
+18 s is the largest whole-second minimum duration that preserves a qualifying
+segment in all runs at the 0.005 N range limit. The resulting per-run
+force-and-power table is saved as
+`steady_state_thrust_power_summary.csv` inside the corrected folder.
+
+Electrical power is calculated from current and voltage readings in the
+selected steady interval using the plotter's method: pair closest readings
+from the same phase once each, accept only pairs no more than 0.1 s apart,
+and calculate signed `current_A * voltage_V` at each pair. The report includes
+mean signed electrical power, mean paired current/voltage, pair count, and
+maximum observed skew. Power sign follows the meter polarity; it is not
+converted to an absolute value. The script also prints a descriptive
+across-run Pearson correlation between the selected mean force and mean
+power; this is not a causal or calibrated efficiency measure.
 
 For a single-file input, the script plots raw ADC counts, corrected ADC
 counts, and corrected force by default. Choose a series, phase, output
