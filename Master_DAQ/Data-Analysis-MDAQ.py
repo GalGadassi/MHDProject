@@ -14,7 +14,11 @@ from pathlib import Path
 from statistics import mean
 
 # USER SETTING: choose the CSV to process. Relative paths use this folder.
-CSV_FILE = r"2026-12-08"
+CSV_FILE = r"2026-12-07_corrected"
+
+# USER SETTINGS: steady-state window width (seconds) and max force range (N).
+STEADY_WINDOW_S = 30.0
+STEADY_MAX_VARIATION_N = 0.0025
 
 BASELINE_PHASE = "step_1_baseline"
 LOADED_PHASE = "step_2_loaded"
@@ -74,6 +78,26 @@ def parse_args():
         action="store_true",
         help="Only write the corrected CSV",
     )
+    parser.add_argument(
+        "--steady-window-s",
+        type=float,
+        default=STEADY_WINDOW_S,
+        metavar="SECONDS",
+        help=(
+            "Duration of each sliding window used to identify steady force; "
+            f"default: {STEADY_WINDOW_S:g} s"
+        ),
+    )
+    parser.add_argument(
+        "--steady-max-variation-n",
+        type=float,
+        default=STEADY_MAX_VARIATION_N,
+        metavar="NEWTONS",
+        help=(
+            "Maximum allowed max-minus-min corrected force in a steady "
+            f"window; default: {STEADY_MAX_VARIATION_N:g} N"
+        ),
+    )
     args = parser.parse_args()
     if args.save:
         args.save = args.save.expanduser()
@@ -86,32 +110,56 @@ def parse_args():
         csv_path = Path(__file__).resolve().parent / csv_path
     if csv_path.is_dir():
         args.input_directory = csv_path
+        args.corrected_analysis = csv_path.name.lower().endswith("_corrected")
         args.csv_files = sorted(
             path
             for path in csv_path.iterdir()
             if (
                 path.is_file()
                 and RUN_FILENAME.fullmatch(path.name)
-                and not path.stem.lower().endswith("_corrected")
+                and (
+                    path.stem.lower().endswith("_corrected")
+                    if args.corrected_analysis
+                    else not path.stem.lower().endswith("_corrected")
+                )
             )
         )
         if not args.csv_files:
             parser.error(
-                f"No matching HH-MM-SS_master_daq*.csv files found in: "
-                f"{csv_path}"
+                f"No matching {'corrected ' if args.corrected_analysis else ''}"
+                f"HH-MM-SS_master_daq*.csv files found in: {csv_path}"
             )
-        if args.output is None:
-            args.output = csv_path.with_name(f"{csv_path.name}_corrected")
+        if args.corrected_analysis:
+            if args.output is not None:
+                parser.error("--output is not used when analyzing a corrected folder.")
+            if (
+                not math.isfinite(args.steady_window_s)
+                or args.steady_window_s <= 0
+            ):
+                parser.error("--steady-window-s must be positive and finite.")
+            if (
+                not math.isfinite(args.steady_max_variation_n)
+                or args.steady_max_variation_n < 0
+            ):
+                parser.error(
+                    "--steady-max-variation-n must be non-negative and finite."
+                )
+            if args.save is not None:
+                parser.error("--save is not used when analyzing a corrected folder.")
         else:
-            args.output = args.output.expanduser()
-        if args.output.exists() and not args.output.is_dir():
-            parser.error("For folder input, --output must be a directory.")
-        if args.output.resolve() == csv_path.resolve():
-            parser.error("Output directory must be different from the input.")
-        if args.save and args.save.suffix:
-            parser.error("For folder input, --save must be a plot directory.")
+            if args.output is None:
+                args.output = csv_path.with_name(f"{csv_path.name}_corrected")
+            else:
+                args.output = args.output.expanduser()
+            if args.output.exists() and not args.output.is_dir():
+                parser.error("For folder input, --output must be a directory.")
+            if args.output.resolve() == csv_path.resolve():
+                parser.error("Output directory must be different from the input.")
+            if args.save and args.save.suffix:
+                parser.error("For folder input, --save must be a plot directory.")
     elif csv_path.is_file():
         args.input_directory = None
+        args.corrected_analysis = False
         args.csv_files = [csv_path]
         if args.output is None:
             args.output = csv_path.with_name(f"{csv_path.stem}_corrected.csv")
@@ -162,6 +210,161 @@ def timestamp_seconds(row):
     except ValueError:
         return None
     return timestamp.timestamp()
+
+
+def corrected_force_points(csv_path):
+    with csv_path.open(newline="", encoding="utf-8-sig") as file:
+        reader = csv.DictReader(file)
+        required = {
+            "timestamp",
+            "source",
+            "phase",
+            "event_type",
+            "force_N_corrected",
+        }
+        missing = required.difference(reader.fieldnames or [])
+        if missing:
+            raise ValueError(
+                f"CSV is missing required corrected-data columns: "
+                f"{', '.join(sorted(missing))}"
+            )
+
+        points = []
+        invalid = 0
+        for row in reader:
+            if (
+                row.get("source") != "arduino"
+                or row.get("event_type") != "reading"
+                or row.get("phase") != LOADED_PHASE
+            ):
+                continue
+            time_s = timestamp_seconds(row)
+            force_n = numeric_value(row.get("force_N_corrected"))
+            if time_s is None or force_n is None:
+                invalid += 1
+                continue
+            points.append((time_s, force_n))
+
+    if invalid:
+        print(
+            f"Warning: ignored {invalid} invalid loaded force reading(s) in "
+            f"{csv_path.name}.",
+            file=sys.stderr,
+        )
+    if not points:
+        raise ValueError(
+            f"No valid corrected loaded force readings in {csv_path.name}."
+        )
+    return sorted(points)
+
+
+def steady_state_segments(points, window_s, maximum_variation_n):
+    """Find maximal spans covered by overlapping steady fixed-duration windows."""
+    times = [point[0] for point in points]
+    forces = [point[1] for point in points]
+    windows = []
+    end_index = 0
+
+    for start_index, start_time in enumerate(times):
+        end_index = max(end_index, start_index + 1)
+        while (
+            end_index < len(times)
+            and times[end_index] - start_time < window_s
+        ):
+            end_index += 1
+        if end_index >= len(times):
+            break
+        window_forces = forces[start_index : end_index + 1]
+        variation_n = max(window_forces) - min(window_forces)
+        windows.append(
+            (
+                start_time,
+                times[end_index],
+                variation_n,
+                variation_n <= maximum_variation_n,
+            )
+        )
+
+    candidate_segments = []
+    index = 0
+    while index < len(windows):
+        if not windows[index][3]:
+            index += 1
+            continue
+
+        group_start = index
+        while index < len(windows) and windows[index][3]:
+            index += 1
+        group_end = index - 1
+        candidate_segments.append(
+            [
+                windows[group_start][0],
+                windows[group_end][1],
+                max(window[2] for window in windows[group_start : group_end + 1]),
+            ]
+        )
+
+    # Distinct groups can have overlapping window spans around a failed window.
+    for previous, following in zip(candidate_segments, candidate_segments[1:]):
+        if previous[1] > following[0]:
+            boundary = (previous[1] + following[0]) / 2
+            previous[1] = boundary
+            following[0] = boundary
+
+    segments = []
+    for start_time, end_time, maximum_window_variation_n in candidate_segments:
+        if end_time <= start_time:
+            continue
+        values = [
+            force
+            for time_s, force in points
+            if start_time <= time_s <= end_time
+        ]
+        if values:
+            segments.append(
+                {
+                    "start": start_time,
+                    "end": end_time,
+                    "duration": end_time - start_time,
+                    "average_force_n": mean(values),
+                    "maximum_variation_n": max(values) - min(values),
+                    "maximum_window_variation_n": maximum_window_variation_n,
+                    "sample_count": len(values),
+                }
+            )
+    return segments
+
+
+def analyze_corrected_csv(csv_path, window_s, maximum_variation_n):
+    points = corrected_force_points(csv_path)
+    segments = steady_state_segments(points, window_s, maximum_variation_n)
+    print(f"\n{csv_path.name}")
+    if not segments:
+        print(
+            f"  No steady-state segment found with a {window_s:g} s window "
+            f"and maximum variation {maximum_variation_n:g} N."
+        )
+        return
+
+    for index, segment in enumerate(segments, start=1):
+        start = datetime.fromtimestamp(segment["start"]).astimezone().isoformat(
+            timespec="milliseconds"
+        )
+        end = datetime.fromtimestamp(segment["end"]).astimezone().isoformat(
+            timespec="milliseconds"
+        )
+        print(
+            f"  Steady segment {index}: "
+            f"{start} to {end} "
+            f"({segment['duration']:.3f} s, {segment['sample_count']} samples)"
+        )
+        print(
+            f"    Average corrected force: "
+            f"{segment['average_force_n']:+.9g} N; "
+            f"maximum window variation: "
+            f"{segment['maximum_window_variation_n']:.9g} N; "
+            f"full-segment range: {segment['maximum_variation_n']:.9g} N"
+        )
 
 
 def phase_zero(rows, phase):
@@ -432,6 +635,29 @@ def plot_csv(args, rows):
 
 def main():
     args = parse_args()
+    if args.corrected_analysis:
+        failures = []
+        for csv_path in args.csv_files:
+            try:
+                analyze_corrected_csv(
+                    csv_path,
+                    args.steady_window_s,
+                    args.steady_max_variation_n,
+                )
+            except (OSError, ValueError) as error:
+                failures.append((csv_path, error))
+                print(
+                    f"Error analyzing {csv_path.name}: {error}",
+                    file=sys.stderr,
+                )
+        if failures:
+            failed_files = ", ".join(path.name for path, _ in failures)
+            raise SystemExit(
+                f"Analyzed {len(args.csv_files) - len(failures)} of "
+                f"{len(args.csv_files)} CSV file(s); failed: {failed_files}"
+            )
+        return
+
     failures = []
     batch_mode = args.input_directory is not None
     if batch_mode:
