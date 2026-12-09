@@ -1,13 +1,15 @@
 """Plot variables from a Master_DAQ event-based CSV.
 
-Set CSV_FILE below to choose the input run. Relative paths start from this
-script's folder. Use command-line options to select variables/phases, adjust
-power matching or line-gap limits, and save the figure.
+Set CSV_FILE and the corrected-data switches below to choose the input run
+and load-cell series. Relative paths start from this script's folder. Use
+command-line options to select variables/phases, adjust power matching or
+line-gap limits, and save the figure.
 """
 
 import argparse
 import csv
 import math
+import re
 import sys
 from collections import defaultdict
 from dataclasses import dataclass
@@ -17,16 +19,12 @@ from pathlib import Path
 
 # USER SETTING: choose the CSV to plot. On Windows, use a raw string for an
 # absolute path, e.g. r"C:\path\to\run.csv"; relative paths use this folder.
-CSV_FILE = r"2026-12-07\12-45-20_master_daq_test1_rev.csv"  # "2026-12-04/16-34-41_master_daq.csv"
+CSV_FILE = r"2026-12-07_corrected" #\15-05-53_master_daq_corrected.csv"
+USE_CORRECTED_ADC = True
+USE_CORRECTED_FORCE = True
 
 # Map plot options to their CSV fields, labels, units, and event sources.
 VARIABLES = ("current", "voltage", "adc", "force", "power")
-VARIABLE_COLUMNS = {
-    "current": ("current_A", "Current", "A", "current_meter"),
-    "voltage": ("voltage_V", "Voltage", "V", "voltage_meter"),
-    "adc": ("adc_counts", "Load-cell raw ADC", "counts", "arduino"),
-    "force": ("force_N", "Load-cell force", "N", "arduino"),
-}
 
 # Define supported DAQ phases and the colors used to shade capture intervals.
 PHASES = (
@@ -47,6 +45,28 @@ PHASE_COLORS = {
     "step_3_zero_return": "tab:green",
 }
 REQUIRED_COLUMNS = {"timestamp", "source", "phase", "event_type"}
+RUN_FILENAME = re.compile(
+    r"^\d{2}-\d{2}-\d{2}_master_daq.*\.csv$",
+    re.IGNORECASE,
+)
+
+
+def variable_columns():
+    """Return the selected raw or corrected load-cell CSV fields."""
+    adc_column = (
+        "adc_counts_corrected" if USE_CORRECTED_ADC else "adc_counts"
+    )
+    force_column = "force_N_corrected" if USE_CORRECTED_FORCE else "force_N"
+    adc_name = "Zero-corrected ADC" if USE_CORRECTED_ADC else "Raw ADC"
+    force_name = (
+        "Zero-corrected force" if USE_CORRECTED_FORCE else "Raw force"
+    )
+    return {
+        "current": ("current_A", "Current", "A", "current_meter"),
+        "voltage": ("voltage_V", "Voltage", "V", "voltage_meter"),
+        "adc": (adc_column, adc_name, "counts", "arduino"),
+        "force": (force_column, force_name, "N", "arduino"),
+    }
 
 
 # Store parsed CSV events and numeric plot points in compact immutable records.
@@ -106,7 +126,7 @@ def parse_args():
         "--save",
         type=Path,
         metavar="IMAGE",
-        help="Save the figure to an image file, e.g. plot.png",
+        help="Save one plot as an image, or batch plots in an output folder",
     )
     parser.add_argument(
         "--no-show",
@@ -121,9 +141,29 @@ def parse_args():
     csv_path = Path(CSV_FILE).expanduser()
     if not csv_path.is_absolute():
         csv_path = Path(__file__).resolve().parent / csv_path
-    if not csv_path.is_file():
-        parser.error(f"CSV_FILE does not point to a file: {csv_path}")
-    args.csv_file = csv_path
+    if csv_path.is_dir():
+        args.input_directory = csv_path
+        args.csv_files = sorted(
+            path
+            for path in csv_path.iterdir()
+            if path.is_file() and RUN_FILENAME.fullmatch(path.name)
+        )
+        if not args.csv_files:
+            parser.error(
+                f"No matching HH-MM-SS_master_daq*.csv files found in: "
+                f"{csv_path}"
+            )
+        if args.save and args.save.suffix:
+            parser.error("For folder input, --save must be an output folder.")
+        if args.no_show and args.save is None:
+            parser.error("For folder input with --no-show, provide --save FOLDER.")
+    elif csv_path.is_file():
+        args.input_directory = None
+        args.csv_files = [csv_path]
+    else:
+        parser.error(f"CSV_FILE does not point to a CSV file or folder: {csv_path}")
+    if args.save:
+        args.save = args.save.expanduser()
     if not math.isfinite(args.power_max_skew) or args.power_max_skew < 0:
         parser.error("--power-max-skew must be a non-negative finite number")
     if not math.isfinite(args.max_line_gap) or args.max_line_gap <= 0:
@@ -132,16 +172,28 @@ def parse_args():
     return args
 
 
-def read_events(csv_path):
+def read_events(csv_path, required_columns=()):
     # Load valid timezone-aware events and sort them chronologically.
     events = []
     skipped_timestamps = 0
     with csv_path.open(newline="", encoding="utf-8-sig") as file:
         reader = csv.DictReader(file)
-        missing = REQUIRED_COLUMNS.difference(reader.fieldnames or [])
+        required = REQUIRED_COLUMNS.union(required_columns)
+        missing = required.difference(reader.fieldnames or [])
         if missing:
+            correction_hint = ""
+            corrected_columns = {
+                "adc_counts_corrected",
+                "force_N_corrected",
+            }
+            if missing.intersection(corrected_columns):
+                correction_hint = (
+                    " Use a corrected CSV from Data-Analysis-MDAQ.py, or "
+                    "disable the corresponding corrected-data setting."
+                )
             raise ValueError(
-                f"CSV is missing required columns: {', '.join(sorted(missing))}"
+                f"CSV is missing required columns: "
+                f"{', '.join(sorted(missing))}.{correction_hint}"
             )
 
         for line_no, row in enumerate(reader, start=2):
@@ -186,7 +238,7 @@ def selected(event, phase):
 
 def reading_points(events, variable, phase):
     # Extract finite numeric values from the correct source and CSV column.
-    column, _, _, expected_source = VARIABLE_COLUMNS[variable]
+    column, _, _, expected_source = variable_columns()[variable]
     points = []
     skipped_values = 0
     for event in events:
@@ -426,15 +478,22 @@ def create_plot(args, events):
             )
 
     labels = {
-        "current": ("Current", "Current (A)"),
-        "voltage": ("Voltage", "Voltage (V)"),
-        "adc": ("Load-cell raw ADC", "ADC counts"),
-        "force": ("Load-cell force", "Force (N)"),
-        "power": ("Electrical power", "Power (W)"),
+        "current": "Current (A)",
+        "voltage": "Voltage (V)",
+        "adc": (
+            "Zero-corrected \n ADC counts \n(relative to zero)"
+            if USE_CORRECTED_ADC
+            else "Raw ADC counts"
+        ),
+        "force": (
+            "Zero-corrected\nforce (N)"
+            if USE_CORRECTED_FORCE
+            else "Raw force (N)"
+        ),
+        "power": "Power (W)",
     }
     # Draw each available series with its unit label and a common time scale.
     for index, (axis, variable) in enumerate(zip(axes, available)):
-        _, y_label = labels[variable]
         plot_line(
             axis,
             points_by_variable[variable],
@@ -442,7 +501,7 @@ def create_plot(args, events):
             f"C{index}",
             args.max_line_gap,
         )
-        axis.set_ylabel(y_label)
+        axis.set_ylabel(labels[variable], fontsize="small")
         axis.grid(True, alpha=0.3)
         if index == 0 and phase_handles:
             axis.legend(handles=phase_handles, loc="best", fontsize="small")
@@ -458,19 +517,44 @@ def create_plot(args, events):
         figure.savefig(output_path, dpi=180, bbox_inches="tight")
         print(f"Saved plot to: {output_path.resolve()}")
     if not args.no_show:
-        plt.show()
+        plt.show(block=True)
     elif not args.save:
         print("Plot created; use --save IMAGE to write it to a file.")
+    plt.close(figure)
 
 
 def main():
-    # Load the configured run and generate its plot.
+    # Plot each configured CSV; blocking display makes folder plots sequential.
     args = parse_args()
-    try:
-        events = read_events(args.csv_file)
-        create_plot(args, events)
-    except (OSError, ValueError) as error:
-        raise SystemExit(str(error)) from error
+    batch_mode = args.input_directory is not None
+    save_directory = args.save if batch_mode else None
+    if save_directory is not None:
+        save_directory.mkdir(parents=True, exist_ok=True)
+
+    required_columns = set()
+    if USE_CORRECTED_ADC:
+        required_columns.add("adc_counts_corrected")
+    if USE_CORRECTED_FORCE:
+        required_columns.add("force_N_corrected")
+
+    failures = []
+    for csv_path in args.csv_files:
+        args.csv_file = csv_path
+        if batch_mode and save_directory is not None:
+            args.save = save_directory / f"{csv_path.stem}.png"
+        try:
+            events = read_events(csv_path, required_columns)
+            create_plot(args, events)
+        except (OSError, ValueError) as error:
+            failures.append((csv_path, error))
+            print(f"Error plotting {csv_path.name}: {error}", file=sys.stderr)
+
+    if failures:
+        failed_files = ", ".join(path.name for path, _ in failures)
+        raise SystemExit(
+            f"Plotted {len(args.csv_files) - len(failures)} of "
+            f"{len(args.csv_files)} CSV file(s); failed: {failed_files}"
+        )
 
 
 if __name__ == "__main__":
