@@ -80,22 +80,21 @@ def Stall_Thrust(sigma, ell, d_b, V): # Thrust in standing water (finally)!
 
 
 dbs = np.linspace(1e-2, 2.75, 1000)
-Ts = Stall_Thrust(4, L, dbs, 3)
+Ts = Stall_Thrust(4, L, dbs, 36)
 
 P_e, P_ws = over_param(2, 30, dbs, d_e, L)
 Bs = something (P_ws, P_e, .1, dbs, d_e, L)
 
-"""
-nice_idx = int(np.round(np.average(np.where(np.isclose(dbs, 2.5* .0254, .001, .001)))))
+
+nice_idx = int(np.round(np.average(np.where(np.isclose(dbs, 2.5* .0254, .01, .01)))))
 
 nice_B = Bs[nice_idx]
 nice_space = dbs[nice_idx]
 nice_P_w = P_ws[nice_idx]
-"""
 
 
 
-"""
+
 plt.figure()
 
 plt.scatter(dbs * 39.37, P_ws, s=3)
@@ -118,7 +117,7 @@ plt.axhline(nice_B, linestyle='--', color='k')
 plt.axvline(nice_space * 39.37, linestyle='--', color='k')
 
 plt.show()
-"""
+
 
 nice_idx = np.where(Ts == np.max(Ts))
 
