@@ -1,23 +1,17 @@
-# README
+# MHD Project
 
-First and foremost, my apologies in how late I am uploading this. I wanted to make a change in the newest implementation of the MHD model that took me too long to get to, in addition to me not having Git or something setup. 
+**TLDR:** This repository contains MHD thruster models, measurement acquisition tools, and analysis scripts for electrical, load-cell, magnetic-field, and hydrophone data.
 
-The different versions of the MHD thruster model are perhaps a bit useless, but given the fact that my comments are a bit sparse, I just wanted to include all of my work. The two scripts of interest are:
+## Project documentation
 
-### 1. mhd_model_V2.py
-Computes and outputs key quantities pertaining to the MHD thruster given inputs regarding magnetics, electrical voltage and current, and thruster geometry. As a whole, this model is  over-parameterized, which was very helpful during the iterative design process. 
+Start with the [documentation index](./docs/README.md) for verified project facts, measurement methods, data formats, and analysis workflows. These documents describe what the checked-in code currently does; they do not certify the physical models or measurements.
 
-All of the inputs should be able to accept either arrays (probably need to be numpy) or single values. I have a sample implementation included at the bottom using real values from the design.
+## Main tools
 
-### 2. bfield.py
-Just data analysis from the magnetic flux density measurements that we took for the different magnet configurations (separation distances). Note that all of the graphics produced from this script are either in the midterm report or the team notebook, this is just if you want to see under the hood!
+- [Master DAQ](./Master_DAQ/README.md) records independent current, voltage, and load-cell events to one timestamped CSV.
+- [Load-cell tools](./Load_Cell/README.md) collect HX711 readings and estimate load using the included calibration summaries.
+- [Ammeter logger](./Ammeter/README.md) reads DC current and voltage with two B&K Precision 2831E meters.
+- [Hydrophone analysis](./Hydrophone/README.md) compares oscilloscope recordings made with the thruster off and on.
+- The root-level Python scripts contain exploratory MHD model variants and magnetic-field analysis; see [methods](./docs/methods.md) for their implemented calculations and limitations.
 
----
-### Edit: 27 November 2026
-Added 'Load_Cell' directory, containing files pertaining to the load cell, and data acquisition with it.
-
----
-
-Graeme Cook
-
-_Last updated: 27 November 2026_
+Each component README covers its own setup and use. Hardware-dependent tools require the specified instruments and serial/VISA connections; analysis scripts may require additional Python packages or external modules.
