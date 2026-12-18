@@ -15,3 +15,5 @@ Start with the [documentation index](./docs/README.md) for verified project fact
 - The root-level Python scripts contain exploratory MHD model variants and magnetic-field analysis; see [methods](./docs/methods.md) for their implemented calculations and limitations.
 
 Each component README covers its own setup and use. Hardware-dependent tools require the specified instruments and serial/VISA connections; analysis scripts may require additional Python packages or external modules.
+
+Note: "new_mhd_model.py" is in fact an out-of-date version of "mhd_model_V2.py."
